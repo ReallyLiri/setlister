@@ -3,15 +3,17 @@ import os
 import re
 import sys
 import json
+import subprocess
+import time
 import traceback
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
-from yt_dlp import YoutubeDL
-from yt_dlp.utils import DownloadError
 
 OUTPUT_DIR = "downloaded_songs"
 SEARCH_DIR = "yt_search"
 WORKERS = 1
+RETRY_ATTEMPTS = 5
+RETRY_SLEEP_SECONDS = 60
 
 
 def _safe_slug(value: str) -> str:
@@ -22,26 +24,62 @@ def _safe_slug(value: str) -> str:
 def _download_audio(video_id: str, output_dir: str) -> str | None:
     os.makedirs(output_dir, exist_ok=True)
     template = os.path.join(output_dir, "%(id)s.%(ext)s")
-    ydl_opts = {
-        "noplaylist": True,
-        "format": "bestaudio/best",
-        "outtmpl": template,
-        "cookiesfrombrowser": ("chrome",),
-        "postprocessors": [
-            {
-                "key": "FFmpegExtractAudio",
-                "preferredcodec": "mp3",
-                "preferredquality": "0",
-            }
-        ],
-    }
-    try:
-        with YoutubeDL(ydl_opts) as ydl:
-            ydl.download([f"https://www.youtube.com/watch?v={video_id}"])
-    except DownloadError as exc:
-        if "Requested format is not available" in str(exc):
-            return None
-        raise
+    cmd = [
+        "yt-dlp",
+        "--js-runtimes",
+        "node",
+        "--remote-components",
+        "ejs:github",
+        "--no-playlist",
+        "--format",
+        "bestaudio/best",
+        "--output",
+        template,
+        "--cookies-from-browser",
+        "chrome",
+        "--extract-audio",
+        "--audio-format",
+        "mp3",
+        "--audio-quality",
+        "0",
+        f"https://www.youtube.com/watch?v={video_id}",
+    ]
+    for attempt in range(1, RETRY_ATTEMPTS + 1):
+        try:
+            output_lines: list[str] = []
+            with subprocess.Popen(
+                cmd,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                text=True,
+            ) as proc:
+                assert proc.stdout is not None
+                for line in proc.stdout:
+                    print(line, end="")
+                    output_lines.append(line)
+                return_code = proc.wait()
+            combined = "".join(output_lines)
+            if return_code == 0:
+                break
+            raise subprocess.CalledProcessError(return_code, cmd, output=combined)
+        except subprocess.CalledProcessError as exc:
+            combined = (exc.output or "").strip()
+            if "Requested format is not available" in combined:
+                return None
+            if attempt == RETRY_ATTEMPTS:
+                raise RuntimeError(combined or "yt-dlp failed")
+            sleep_for = RETRY_SLEEP_SECONDS * attempt
+            message = combined or "yt-dlp failed"
+            print(f"Warning: download error ({attempt}/{RETRY_ATTEMPTS}) for {video_id}: {message}")
+            print(f"Retrying after {sleep_for}s...")
+            time.sleep(sleep_for)
+        except Exception as exc:
+            if attempt == RETRY_ATTEMPTS:
+                raise
+            sleep_for = RETRY_SLEEP_SECONDS * attempt
+            print(f"Warning: unexpected error ({attempt}/{RETRY_ATTEMPTS}) for {video_id}: {exc}")
+            print(f"Retrying after {sleep_for}s...")
+            time.sleep(sleep_for)
     return os.path.join(output_dir, f"{video_id}.mp3")
 
 
@@ -76,17 +114,6 @@ def _target_path(
     return os.path.join(output_dir, filename)
 
 
-def _skipped_path(
-        artist: str,
-        title: str,
-        index: int,
-        output_dir: str,
-        index_width: int,
-) -> str:
-    base = _target_path(artist, title, index, output_dir, index_width)
-    return f"{os.path.splitext(base)[0]}.skipped.txt"
-
-
 def _download_song(
         artist: str,
         title: str,
@@ -96,27 +123,21 @@ def _download_song(
         video_id: str | None,
 ) -> None:
     target = _target_path(artist, title, index, artist_dir, index_width)
-    skipped = _skipped_path(artist, title, index, artist_dir, index_width)
     if os.path.exists(target):
         return
-    if os.path.exists(skipped):
-        return
     if not video_id:
-        open(skipped, "w", encoding="utf-8").close()
+        print(f"Warning: missing video_id for {artist} - {title}.")
         return
     try:
         downloaded = _download_audio(video_id, artist_dir)
         if not downloaded:
-            open(skipped, "w", encoding="utf-8").close()
+            print(f"Warning: no compatible format for {artist} - {title}.")
             return
         _rename_file(downloaded, artist, title, index, artist_dir, index_width)
         return
-    except DownloadError as exc:
+    except RuntimeError as exc:
         print(f"Warning: download failed for {artist} - {title}: {exc}")
-        open(skipped, "w", encoding="utf-8").close()
         return
-    print(f"Warning: skipped {artist} - {title}.")
-    open(skipped, "w", encoding="utf-8").close()
 
 
 def _iter_setlist_files() -> list[str]:

@@ -72,12 +72,18 @@ def _build_search_payload(payload: dict) -> dict | None:
         return None
 
     results = []
+    seen_video_ids: set[str] = set()
     for index, song in enumerate(songs, start=1):
         title = song.get("name")
         if not title:
             continue
         query = f"{artist} {title} audio"
         video_id = _resolve_video_ids(query)
+        if video_id and video_id in seen_video_ids:
+            time.sleep(SLEEP_BETWEEN_SEARCHES)
+            continue
+        if video_id:
+            seen_video_ids.add(video_id)
         results.append(
             {
                 "index": index,
