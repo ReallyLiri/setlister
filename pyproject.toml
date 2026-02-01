@@ -1,0 +1,10 @@
+[project]
+name = "setlister"
+version = "0.1.0"
+description = "Add your description here"
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = [
+    "tqdm>=4.67.2",
+    "yt-dlp>=2026.1.31",
+]
