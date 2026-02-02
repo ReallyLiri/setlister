@@ -12,6 +12,8 @@ wheels/
 
 .env
 
+.DS_Store
+
 setlist_result
 downloaded_songs
 yt_search
